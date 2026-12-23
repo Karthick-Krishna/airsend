@@ -130,7 +130,7 @@ airsend/
 3. Add your Vercel domain (`your-app.vercel.app` and custom domain) to:
    - Firebase Console -> Authentication -> Settings -> **Authorized domains**
    - `cors.json` -> re-run `gsutil cors set cors.json gs://<bucket>`
-4. `vercel.json` automatically configures a 15-minute Vercel Cron job calling `/api/cron/cleanup` authenticated with `CRON_SECRET`.
+4. `vercel.json` configures a daily Vercel Cron job (`0 2 * * *`, compatible with both Hobby and Pro plans) calling `/api/cron/cleanup` authenticated with `CRON_SECRET` (Pro plans can optionally change it to `*/15 * * * *`; Firebase Cloud Functions also runs every 15 minutes).
 
 ---
 

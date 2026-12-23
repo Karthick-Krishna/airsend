@@ -3,6 +3,9 @@
   "version": "1.0.0",
   "private": true,
   "description": "AirSend — Global High-Speed E2E Encrypted File Transfer Platform (WebRTC P2P, TURN Relay & Resumable Cloud Fallback)",
+  "engines": {
+    "node": ">=20.0.0"
+  },
   "scripts": {
     "dev": "next dev --turbopack",
     "build": "next build",
