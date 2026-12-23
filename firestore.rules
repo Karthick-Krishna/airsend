@@ -1,0 +1,259 @@
+rules_version = '2';
+
+// ===============================================================
+// Assumed Data Model — AirSend
+// ===============================================================
+//
+// This security rules file assumes the following data structures:
+//
+// Collection: users
+// Document ID: {uid} (matches Firebase Auth UID)
+// Fields:
+//   - uid: string (required, immutable, == request.auth.uid on create, <= 128 chars)
+//   - displayName: string (required, mutable, <= 100 chars)
+//   - email: string | null (required, immutable, <= 200 chars when string)
+//   - photoURL: string | null (required, mutable, <= 500 chars when string)
+//   - createdAt: timestamp (required, immutable)
+//   - accountStatus: string (required, immutable, 'active' on create, in ['active', 'suspended', 'disabled'])
+//   - storageUsage: int (required, immutable, == 0 on create, >= 0)
+//   - transferCount: int (required, immutable, == 0 on create, >= 0)
+//   - role: string (required, immutable, 'user' on create, in ['user', 'admin'])
+//   - fcmTokens: list<string> (optional, mutable, <= 10 items, each <= 512 chars)
+//
+// Collection: transfers
+// Document ID: {transferId}
+// Read-only for clients (all writes via Firebase Admin SDK):
+//   - ownerUid: string (sender UID)
+//   - authorizedReceiverUids: list<string> (UIDs authorized to read transfer metadata)
+//   - approvedReceiverUids: list<string>
+//   - transferStatus: string
+//   - transferCodeHash: string
+//   - createdAt: timestamp
+//   - expiresAt: timestamp
+//
+// Collection: transferReceivers
+// Document ID: {receiverId}
+// Read-only for clients (all writes via Firebase Admin SDK):
+//   - transferId: string
+//   - ownerUid: string
+//   - receiverUid: string
+//   - acceptedAt: timestamp
+//
+// Collection: transferEvents
+// Document ID: {eventId}
+// Read-only for clients (all writes via Firebase Admin SDK):
+//   - transferId: string
+//   - ownerUid: string
+//   - timestamp: timestamp
+//
+// Collection: systemConfig
+// Document ID: {docId} ('publicLimits' readable by any authenticated user; others admin-only)
+// Read-only for clients (all writes via Firebase Admin SDK).
+//
+// Collection: rateLimits
+// Document ID: {docId}
+// Server-only via Firebase Admin SDK (no client read or write).
+//
+// ===============================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+
+    // Check if the request has a valid authenticated user
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    // Check if the user has the trusted admin custom claim
+    function isAdmin() {
+      return isAuthenticated() && request.auth.token.admin == true;
+    }
+
+    // Check if the authenticated user owns the document path
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    // Verify UID hasn't been tampered with on create
+    function uidUnchanged() {
+      return !('uid' in request.resource.data) ||
+        request.resource.data.uid == request.auth.uid;
+    }
+
+    // Ensure UID field is not modified on update
+    function uidNotModified() {
+      return !('uid' in request.resource.data) ||
+        request.resource.data.uid == resource.data.uid;
+    }
+
+    // Validate that the document hasn't changed in immutable fields
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    // Validate individual FCM token string
+    function isValidFcmToken(token) {
+      return token is string && token.size() <= 512;
+    }
+
+    // Validate fcmTokens list: at most 10 items, every element is a string <= 512 chars
+    function isValidFcmTokens(tokens) {
+      return tokens is list
+        && tokens.size() <= 10
+        && (tokens.size() < 1 || isValidFcmToken(tokens[0]))
+        && (tokens.size() < 2 || isValidFcmToken(tokens[1]))
+        && (tokens.size() < 3 || isValidFcmToken(tokens[2]))
+        && (tokens.size() < 4 || isValidFcmToken(tokens[3]))
+        && (tokens.size() < 5 || isValidFcmToken(tokens[4]))
+        && (tokens.size() < 6 || isValidFcmToken(tokens[5]))
+        && (tokens.size() < 7 || isValidFcmToken(tokens[6]))
+        && (tokens.size() < 8 || isValidFcmToken(tokens[7]))
+        && (tokens.size() < 9 || isValidFcmToken(tokens[8]))
+        && (tokens.size() < 10 || isValidFcmToken(tokens[9]));
+    }
+
+    // ===============================================================
+    // Domain Validators (Called in BOTH create and update)
+    // ===============================================================
+
+    function isValidUser(data) {
+      let requiredFields = [
+        'uid',
+        'displayName',
+        'email',
+        'photoURL',
+        'createdAt',
+        'accountStatus',
+        'storageUsage',
+        'transferCount',
+        'role'
+      ];
+      let allowedFields = [
+        'uid',
+        'displayName',
+        'email',
+        'photoURL',
+        'createdAt',
+        'accountStatus',
+        'storageUsage',
+        'transferCount',
+        'role',
+        'fcmTokens'
+      ];
+
+      return data.keys().hasAll(requiredFields)
+        && data.keys().hasOnly(allowedFields)
+        && data.uid is string
+        && data.uid.size() > 0
+        && data.uid.size() <= 128
+        && data.displayName is string
+        && data.displayName.size() <= 100
+        && (data.email == null || (data.email is string && data.email.size() <= 200))
+        && (data.photoURL == null || (data.photoURL is string && data.photoURL.size() <= 500))
+        && data.createdAt is timestamp
+        && data.accountStatus is string
+        && data.accountStatus in ['active', 'suspended', 'disabled']
+        && data.storageUsage is int
+        && data.storageUsage >= 0
+        && data.transferCount is int
+        && data.transferCount >= 0
+        && data.role is string
+        && data.role in ['user', 'admin']
+        && (!('fcmTokens' in data) || isValidFcmTokens(data.fcmTokens));
+    }
+
+    // ===============================================================
+    // Collection Rules
+    // ===============================================================
+
+    // 1. User profiles (contains PII; strictly owner or admin read)
+    match /users/{uid} {
+      allow read: if isOwner(uid) || isAdmin();
+
+      allow create: if isOwner(uid)
+        && isValidUser(request.resource.data)
+        && uidUnchanged()
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.accountStatus == 'active'
+        && request.resource.data.storageUsage == 0
+        && request.resource.data.transferCount == 0
+        && request.resource.data.role == 'user';
+
+      allow update: if isOwner(uid)
+        && isValidUser(request.resource.data)
+        && uidNotModified()
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'displayName',
+          'photoURL',
+          'fcmTokens'
+        ])
+        && areImmutableFieldsUnchanged([
+          'uid',
+          'email',
+          'createdAt',
+          'accountStatus',
+          'storageUsage',
+          'transferCount',
+          'role'
+        ]);
+
+      allow delete: if false;
+    }
+
+    // 2. Transfer sessions (all mutations validated server-side via Admin SDK)
+    match /transfers/{transferId} {
+      allow read: if isAuthenticated()
+        && (
+          isAdmin()
+          || resource.data.ownerUid == request.auth.uid
+          || request.auth.uid in resource.data.authorizedReceiverUids
+        );
+
+      allow create, update, delete: if false;
+    }
+
+    // 3. Transfer receiver records (all mutations server-side via Admin SDK)
+    match /transferReceivers/{receiverId} {
+      allow read: if isAuthenticated()
+        && (
+          isAdmin()
+          || resource.data.receiverUid == request.auth.uid
+          || resource.data.ownerUid == request.auth.uid
+        );
+
+      allow create, update, delete: if false;
+    }
+
+    // 4. Transfer audit events (all mutations server-side via Admin SDK)
+    match /transferEvents/{eventId} {
+      allow read: if isAuthenticated()
+        && (
+          isAdmin()
+          || resource.data.ownerUid == request.auth.uid
+        );
+
+      allow create, update, delete: if false;
+    }
+
+    // 5. System configuration (publicLimits readable by authenticated users; rest admin-only)
+    match /systemConfig/{docId} {
+      allow read: if isAuthenticated() && (docId == 'publicLimits' || isAdmin());
+
+      allow create, update, delete: if false;
+    }
+
+    // 6. Rate limits (server-side Admin SDK only)
+    match /rateLimits/{docId} {
+      allow read, write: if false;
+    }
+
+    // 7. Default deny catch-all (covers all unmatched collections and subcollections)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

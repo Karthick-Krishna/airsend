@@ -1,0 +1,38 @@
+rules_version = '2';
+
+service firebase.storage {
+  match /b/{bucket}/o {
+    // Deny all public or wildcard access by default
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+
+    // Encrypted transfer objects:
+    // transfers/{transferId}/encrypted/{fileId}/{partName}
+    // Authorization is enforced via Firestore transfer document state AND custom metadata/ownership.
+    // Note: Cross-service Firestore lookup checks ownership, approval, expiry, and size limits.
+    match /transfers/{transferId}/encrypted/{fileId}/{partName} {
+      allow create, update: if request.auth != null
+        && firestore.exists(/databases/(default)/documents/transfers/$(transferId))
+        && firestore.get(/databases/(default)/documents/transfers/$(transferId)).data.ownerUid == request.auth.uid
+        && firestore.get(/databases/(default)/documents/transfers/$(transferId)).data.transferStatus in ['initializing', 'waiting_for_receiver', 'cloud_upload', 'reconnecting', 'paused']
+        && firestore.get(/databases/(default)/documents/transfers/$(transferId)).data.expiresAt > request.time
+        && request.resource != null
+        && request.resource.size > 0
+        && request.resource.size <= 33554432; // Max 32 MiB per encrypted part
+
+      allow read: if request.auth != null
+        && firestore.exists(/databases/(default)/documents/transfers/$(transferId))
+        && firestore.get(/databases/(default)/documents/transfers/$(transferId)).data.expiresAt > request.time
+        && firestore.get(/databases/(default)/documents/transfers/$(transferId)).data.transferStatus in ['waiting_for_receiver', 'awaiting_approval', 'cloud_upload', 'cloud_download', 'transferring', 'verifying', 'completed']
+        && (
+          firestore.get(/databases/(default)/documents/transfers/$(transferId)).data.ownerUid == request.auth.uid
+          || request.auth.uid in firestore.get(/databases/(default)/documents/transfers/$(transferId)).data.approvedReceiverUids
+        );
+
+      allow delete: if request.auth != null
+        && firestore.exists(/databases/(default)/documents/transfers/$(transferId))
+        && firestore.get(/databases/(default)/documents/transfers/$(transferId)).data.ownerUid == request.auth.uid;
+    }
+  }
+}

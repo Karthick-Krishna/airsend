@@ -1,0 +1,70 @@
+{
+  "rules": {
+    ".read": false,
+    ".write": false,
+    "signaling": {
+      "$transferId": {
+        ".read": "auth != null && (data.child('participants/ownerUid').val() === auth.uid || data.child('participants/receivers/' + auth.uid).val() === true)",
+        "participants": {
+          ".write": false
+        },
+        "offer": {
+          ".write": "auth != null && root.child('signaling/' + $transferId + '/participants/ownerUid').val() === auth.uid",
+          ".validate": "newData.hasChildren(['type', 'sdp', 'updatedAt']) && newData.child('sdp').isString() && newData.child('sdp').val().length <= 65536"
+        },
+        "answer": {
+          ".write": "auth != null && root.child('signaling/' + $transferId + '/participants/receivers/' + auth.uid).val() === true",
+          ".validate": "newData.hasChildren(['type', 'sdp', 'receiverUid', 'updatedAt']) && newData.child('receiverUid').val() === auth.uid && newData.child('sdp').isString() && newData.child('sdp').val().length <= 65536"
+        },
+        "iceCandidates": {
+          "sender": {
+            "$candidateId": {
+              ".write": "auth != null && root.child('signaling/' + $transferId + '/participants/ownerUid').val() === auth.uid",
+              ".validate": "newData.hasChildren(['candidate', 'timestamp']) && newData.child('candidate').isString() && newData.child('candidate').val().length <= 4096"
+            }
+          },
+          "receiver": {
+            "$receiverUid": {
+              "$candidateId": {
+                ".write": "auth != null && auth.uid === $receiverUid && root.child('signaling/' + $transferId + '/participants/receivers/' + auth.uid).val() === true",
+                ".validate": "newData.hasChildren(['candidate', 'timestamp']) && newData.child('candidate').isString() && newData.child('candidate').val().length <= 4096"
+              }
+            }
+          }
+        },
+        "keyExchange": {
+          "senderPublicKey": {
+            ".write": "auth != null && root.child('signaling/' + $transferId + '/participants/ownerUid').val() === auth.uid",
+            ".validate": "newData.isString() && newData.val().length <= 1024"
+          },
+          "receivers": {
+            "$receiverUid": {
+              "publicKey": {
+                ".write": "auth != null && auth.uid === $receiverUid && root.child('signaling/' + $transferId + '/participants/receivers/' + auth.uid).val() === true",
+                ".validate": "newData.isString() && newData.val().length <= 1024"
+              },
+              "wrappedCloudKey": {
+                ".write": "auth != null && root.child('signaling/' + $transferId + '/participants/ownerUid').val() === auth.uid",
+                ".validate": "newData.isString() && newData.val().length <= 2048"
+              }
+            }
+          }
+        },
+        "connectionStatus": {
+          ".write": "auth != null && (root.child('signaling/' + $transferId + '/participants/ownerUid').val() === auth.uid || root.child('signaling/' + $transferId + '/participants/receivers/' + auth.uid).val() === true)",
+          ".validate": "newData.hasChildren(['state', 'updatedAt', 'updatedBy']) && newData.child('updatedBy').val() === auth.uid && newData.child('state').isString() && newData.child('state').val().length <= 64"
+        },
+        "senderPresence": {
+          ".write": "auth != null && root.child('signaling/' + $transferId + '/participants/ownerUid').val() === auth.uid",
+          ".validate": "newData.hasChildren(['online', 'lastSeen']) && newData.child('online').isBoolean()"
+        },
+        "receiverPresence": {
+          "$receiverUid": {
+            ".write": "auth != null && auth.uid === $receiverUid && root.child('signaling/' + $transferId + '/participants/receivers/' + auth.uid).val() === true",
+            ".validate": "newData.hasChildren(['online', 'lastSeen']) && newData.child('online').isBoolean()"
+          }
+        }
+      }
+    }
+  }
+}
